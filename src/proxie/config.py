@@ -18,8 +18,20 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_VENDOR_WIN = _PROJECT_ROOT / "vendor" / "openjph" / "win-64"
+
+
 def _get(name: str, default: str) -> str:
     return os.getenv(name, default)
+
+
+def _default_ojph(tool: str) -> str:
+    """Vendored Windows binary if present, else the bare name (found on PATH)."""
+    exe = _VENDOR_WIN / f"{tool}.exe"
+    if exe.exists():
+        return str(exe)
+    return tool
 
 
 @dataclass(frozen=True)
@@ -39,6 +51,25 @@ class Settings:
     # --- Storage --------------------------------------------------------------
     spool_dir: Path
 
+    # --- HTJ2K transcoding ----------------------------------------------------
+    # Path to the OpenJPH `ojph_compress` executable. Defaults to the vendored
+    # Windows bundle when present, otherwise `ojph_compress` on PATH (Linux/cloud).
+    ojph_compress: str
+    ojph_expand: str
+
+    # --- Forwarding (SCU) -----------------------------------------------------
+    forward_retries: int          # attempts after the first failure
+    forward_retry_delay: float    # seconds between attempts
+    network_timeout: int          # DIMSE/ACSE/network timeout (seconds)
+    # If the PACS rejects the HTJ2K presentation context (or transcoding is not
+    # supported for an instance), fall back to forwarding the original instance.
+    fallback_uncompressed: bool
+
+    # --- Spool worker ---------------------------------------------------------
+    worker_concurrency: int       # instances processed in parallel
+    worker_poll_interval: float   # seconds between incoming/ scans
+    delete_after_send: bool       # True: delete on success; False: keep in sent/
+
     # --- Misc -----------------------------------------------------------------
     max_pdu_size: int
     log_level: str
@@ -53,6 +84,11 @@ class Settings:
             pacs_host=_get("PACS_HOST", "127.0.0.1"),
             pacs_port=int(_get("PACS_PORT", "11113")),
             spool_dir=Path(_get("SPOOL_DIR", "./spool")).resolve(),
+            ojph_compress=_get("OJPH_COMPRESS", _default_ojph("ojph_compress")),
+            ojph_expand=_get("OJPH_EXPAND", _default_ojph("ojph_expand")),
+            forward_retries=int(_get("FORWARD_RETRIES", "3")),
+            forward_retry_delay=float(_get("FORWARD_RETRY_DELAY", "5")),
+            network_timeout=int(_get("NETWORK_TIMEOUT", "30")),
             max_pdu_size=int(_get("MAX_PDU_SIZE", "0")),  # 0 = unlimited
             log_level=_get("LOG_LEVEL", "INFO").upper(),
         )
