@@ -26,6 +26,13 @@ def _get(name: str, default: str) -> str:
     return os.getenv(name, default)
 
 
+def _get_bool(name: str, default: bool) -> bool:
+    val = os.getenv(name)
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
 def _default_ojph(tool: str) -> str:
     """Vendored Windows binary if present, else the bare name (found on PATH)."""
     exe = _VENDOR_WIN / f"{tool}.exe"
@@ -89,6 +96,10 @@ class Settings:
             forward_retries=int(_get("FORWARD_RETRIES", "3")),
             forward_retry_delay=float(_get("FORWARD_RETRY_DELAY", "5")),
             network_timeout=int(_get("NETWORK_TIMEOUT", "30")),
+            fallback_uncompressed=_get_bool("FALLBACK_UNCOMPRESSED", True),
+            worker_concurrency=int(_get("WORKER_CONCURRENCY", "2")),
+            worker_poll_interval=float(_get("WORKER_POLL_INTERVAL", "2")),
+            delete_after_send=_get_bool("DELETE_AFTER_SEND", False),
             max_pdu_size=int(_get("MAX_PDU_SIZE", "0")),  # 0 = unlimited
             log_level=_get("LOG_LEVEL", "INFO").upper(),
         )

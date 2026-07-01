@@ -5,6 +5,15 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "numpy>=2.5.0",
+    "pydicom>=3.0.2",
+    "pylibjpeg>=2.1.0",
+    "pylibjpeg-openjpeg>=2.5.0",
     "pynetdicom>=3.0.4",
     "python-dotenv>=1.2.2",
+]
+
+[dependency-groups]
+dev = [
+    "zstandard>=0.25.0",
 ]

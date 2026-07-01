@@ -1,8 +1,8 @@
-from proxie.dimse_proxy import run
+from proxie.service import run_service
 
 
 def main():
-    run()
+    run_service()
 
 
 if __name__ == "__main__":

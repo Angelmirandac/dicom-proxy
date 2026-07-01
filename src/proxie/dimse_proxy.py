@@ -15,8 +15,6 @@ Spool layout:
 from __future__ import annotations
 
 import logging
-import os
-import sys
 from pathlib import Path
 
 from pydicom.uid import generate_uid
@@ -24,6 +22,7 @@ from pynetdicom import AE, AllStoragePresentationContexts, evt
 from pynetdicom.presentation import VerificationPresentationContexts
 
 from .config import Settings, settings
+from .fsutil import fs_path, move
 
 logger = logging.getLogger("dimse-proxy")
 
@@ -31,19 +30,6 @@ logger = logging.getLogger("dimse-proxy")
 STORE_SUCCESS = 0x0000
 STORE_OUT_OF_RESOURCES = 0xA700
 STORE_PROCESSING_FAILURE = 0xC001
-
-
-def _fs_path(path: Path) -> str:
-    """Return a filesystem path string safe for writing.
-
-    DICOM UIDs are up to 64 chars each; nesting study/series/SOP can push the
-    full path past Windows' default MAX_PATH (260). The `\\?\` extended-length
-    prefix lifts that limit. No-op on non-Windows platforms.
-    """
-    p = os.path.abspath(str(path))
-    if sys.platform == "win32" and not p.startswith("\\\\?\\"):
-        p = "\\\\?\\" + p
-    return p
 
 
 def _instance_path(cfg: Settings, ds) -> Path:
@@ -67,7 +53,11 @@ def handle_store(event, cfg: Settings):
         ds.file_meta = event.file_meta
 
         path = _instance_path(cfg, ds)
-        ds.save_as(_fs_path(path), enforce_file_format=True)
+        # Write to a temp sibling then atomically rename, so the spool worker
+        # never observes a half-written file in incoming/.
+        tmp = path.with_name(path.name + ".part")
+        ds.save_as(fs_path(tmp), enforce_file_format=True)
+        move(tmp, path)
 
         logger.info(
             "Stored instance sop=%s study=%s ts=%s -> %s",
@@ -111,12 +101,11 @@ def build_ae(cfg: Settings) -> AE:
     return ae
 
 
-def run(cfg: Settings = settings) -> None:
-    logging.basicConfig(
-        level=getattr(logging, cfg.log_level, logging.INFO),
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-    )
+def start_scp(cfg: Settings = settings):
+    """Start the interceptor Storage SCP without blocking; returns the server.
 
+    Call ``server.shutdown()`` to stop it.
+    """
     cfg.spool_dir.mkdir(parents=True, exist_ok=True)
     ae = build_ae(cfg)
 
@@ -128,18 +117,29 @@ def run(cfg: Settings = settings) -> None:
     ]
 
     logger.info(
-        "Starting DICOM proxy interceptor: AE=%s listening on %s:%s, spool=%s",
+        "Interceptor SCP: AE=%s listening on %s:%s, spool=%s",
         cfg.proxy_ae_title,
         cfg.proxy_bind_address,
         cfg.proxy_port,
         cfg.spool_dir,
     )
-    ae.start_server(
+    return ae.start_server(
         (cfg.proxy_bind_address, cfg.proxy_port),
-        block=True,
+        block=False,
         evt_handlers=handlers,
     )
 
 
-# if __name__ == "__main__":
-#     run()
+def run(cfg: Settings = settings) -> None:
+    """Run the interceptor SCP only (blocking). See service.run_service for the
+    full receive -> transcode -> forward pipeline."""
+    logging.basicConfig(
+        level=getattr(logging, cfg.log_level, logging.INFO),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+    server = start_scp(cfg)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        logger.info("Shutting down interceptor SCP")
+        server.shutdown()

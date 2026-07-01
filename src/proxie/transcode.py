@@ -24,6 +24,7 @@ from pydicom.encaps import encapsulate
 from pydicom.uid import HTJ2KLossless
 
 from .config import Settings
+from .fsutil import fs_path
 
 logger = logging.getLogger("dimse-proxy.transcode")
 
@@ -109,11 +110,12 @@ def transcode_to_htj2k(src: Path, dst: Path, cfg: Settings) -> dict:
 
     Returns a small summary dict (frames, byte sizes, ratio).
     """
-    ds = dcmread(src)
+    ds = dcmread(fs_path(src))
 
     if ds.file_meta.TransferSyntaxUID == HTJ2KLossless:
         logger.info("Already HTJ2K lossless, copying unchanged: %s", src.name)
-        dst.write_bytes(src.read_bytes())
+        with open(fs_path(src), "rb") as fsrc, open(fs_path(dst), "wb") as fdst:
+            fdst.write(fsrc.read())
         return {"frames": None, "skipped": True}
 
     if int(getattr(ds, "SamplesPerPixel", 1)) != 1:
@@ -147,7 +149,7 @@ def transcode_to_htj2k(src: Path, dst: Path, cfg: Settings) -> dict:
     ds["PixelData"].VR = "OB"
 
     dst.parent.mkdir(parents=True, exist_ok=True)
-    ds.save_as(dst, enforce_file_format=True)
+    ds.save_as(fs_path(dst), enforce_file_format=True)
 
     enc_len = sum(len(c) for c in codestreams)
     ratio = src_len / enc_len if enc_len else 0.0

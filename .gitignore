@@ -12,3 +12,6 @@ wheels/
 .env
 
 spool/
+
+# Vendored OpenJPH binaries (regenerate with scripts/fetch_openjph_win.py)
+vendor/

@@ -21,6 +21,7 @@ from pynetdicom import AE
 from pynetdicom.status import code_to_category
 
 from .config import Settings
+from .fsutil import fs_path
 
 logger = logging.getLogger("dimse-proxy.forward")
 
@@ -35,6 +36,10 @@ class ForwardResult:
     attempts: int
     status: int | None = None       # DIMSE status code, if we got a response
     message: str = ""
+    # True when the PACS accepted the association but not a presentation context
+    # for this instance's transfer syntax (e.g. HTJ2K unsupported). Signals the
+    # caller that retrying is pointless but an uncompressed fallback may work.
+    context_rejected: bool = False
 
     def __bool__(self) -> bool:
         return self.ok
@@ -66,7 +71,14 @@ def _attempt(cfg: Settings, ds, sop_class, transfer_syntax) -> ForwardResult:
             ),
         )
     try:
+        # If the association is up but our SOP class + transfer syntax context
+        # was not accepted, pynetdicom raises ValueError before sending.
         rsp = assoc.send_c_store(ds)
+    except ValueError as exc:
+        return ForwardResult(
+            ok=False, attempts=1, context_rejected=True,
+            message=f"{transfer_syntax.name} context not accepted by PACS: {exc}",
+        )
     finally:
         assoc.release()
 
@@ -88,7 +100,7 @@ def forward_file(path: Path, cfg: Settings) -> ForwardResult:
     Retries up to `cfg.forward_retries` times after the first failure, pausing
     `cfg.forward_retry_delay` seconds between attempts.
     """
-    ds = dcmread(path)
+    ds = dcmread(fs_path(path))
     sop_class = ds.file_meta.MediaStorageSOPClassUID
     transfer_syntax = ds.file_meta.TransferSyntaxUID
 
@@ -114,6 +126,10 @@ def forward_file(path: Path, cfg: Settings) -> ForwardResult:
             "Forward of %s failed (attempt %d/%d): %s",
             path.name, attempt, total_attempts, result.message,
         )
+        # A rejected presentation context will be rejected every time — don't
+        # waste retries; let the caller decide on an uncompressed fallback.
+        if result.context_rejected:
+            break
         if attempt < total_attempts:
             time.sleep(cfg.forward_retry_delay)
 
