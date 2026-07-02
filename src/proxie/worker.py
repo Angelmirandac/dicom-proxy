@@ -23,6 +23,7 @@ nothing gets stuck.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from itertools import islice
@@ -79,7 +80,9 @@ class SpoolWorker:
         if not self.incoming.exists():
             return
         for path in self.incoming.rglob("*.dcm"):
-            if path.is_file():
+            # NB: Path.is_file() lies on >260-char Windows paths; stat via the
+            # long-path-safe form instead (see fsutil).
+            if os.path.isfile(fsutil.fs_path(path)):
                 yield path.relative_to(self.incoming)
 
     def _claim(self, rel: Path) -> bool:
@@ -99,7 +102,7 @@ class SpoolWorker:
             return
         recovered = 0
         for path in list(self.processing.rglob("*")):
-            if not path.is_file():
+            if not os.path.isfile(fsutil.fs_path(path)):
                 continue
             rel = path.relative_to(self.processing)
             # Drop leftover transcode outputs; re-derive them from the original.
@@ -120,37 +123,35 @@ class SpoolWorker:
         proc = self.processing / rel
         htj = proc.with_name(proc.stem + ".htj2k.dcm")
         try:
-            # 1) transcode (with optional uncompressed fallback on failure)
+            # 1) transcode; on failure fall back to sending the original as-is
+            #    (if enabled), e.g. for colour data we don't yet transcode.
             try:
                 transcode_to_htj2k(proc, htj, self.cfg)
-                to_send, label = htj, "htj2k"
+                # Offer the original as an uncompressed fallback in the same
+                # association, so a PACS without HTJ2K support still receives it.
+                to_send = htj
+                fallback = proc if self.cfg.fallback_uncompressed else None
             except TranscodeError as exc:
                 if not self.cfg.fallback_uncompressed:
                     self._fail(rel, proc, htj, f"transcode failed: {exc}")
                     return
                 logger.warning("Transcode failed for %s (%s); forwarding original", rel, exc)
-                to_send, label = proc, "original(transcode-fallback)"
+                to_send, fallback = proc, None
 
-            # 2) forward
-            result = forward_file(to_send, self.cfg)
+            # 2) forward (single association; fallback negotiated inline)
+            result = forward_file(to_send, self.cfg, fallback_path=fallback)
 
-            # 3) fallback to original if the PACS rejected the HTJ2K context
-            if (not result.ok and label == "htj2k"
-                    and self.cfg.fallback_uncompressed and result.context_rejected):
-                logger.warning("PACS rejected HTJ2K for %s; forwarding original", rel)
-                result = forward_file(proc, self.cfg)
-                label = "original(context-fallback)"
-
-            # 4) dispose
+            # 3) dispose
             if result.ok:
-                self._succeed(rel, proc, htj, label, result)
+                self._succeed(rel, proc, htj, result)
             else:
                 self._fail(rel, proc, htj, result.message)
         except Exception:
             logger.exception("Unexpected error processing %s", rel)
             self._fail(rel, proc, htj, "unexpected error (see logs)")
 
-    def _succeed(self, rel: Path, proc: Path, htj: Path, label: str, result) -> None:
+    def _succeed(self, rel: Path, proc: Path, htj: Path, result) -> None:
+        label = "uncompressed (fallback)" if result.used_fallback else "HTJ2K"
         logger.info(
             "Delivered %s as %s (status 0x%s)",
             rel.name, label, f"{result.status:04X}" if result.status is not None else "----",
